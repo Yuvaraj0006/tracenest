@@ -1,0 +1,49 @@
+# ── Local development profile (no external PostgreSQL required) ───────────────
+# Starts with in-memory H2 database running in PostgreSQL compatibility mode.
+# When a real PostgreSQL instance is available, set SPRING_PROFILES_ACTIVE=default
+# and supply DB_HOST, DB_PORT, DB_NAME, DB_USERNAME, DB_PASSWORD.
+spring:
+  datasource:
+    url: jdbc:h2:mem:tracenest_local;DB_CLOSE_DELAY=-1;MODE=PostgreSQL
+    username: sa
+    password:
+    driver-class-name: org.h2.Driver
+
+  h2:
+    console:
+      enabled: true            # H2 web console available at /h2-console
+      path: /h2-console
+
+  flyway:
+    enabled: true
+    locations: classpath:db/h2
+    baseline-on-migrate: true
+    baseline-version: "1"
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+    properties:
+      hibernate:
+        type:
+          preferred_instant_jdbc_type: TIMESTAMP
+        jdbc:
+          time_zone: UTC
+
+management:
+  tracing:
+    sampling:
+      probability: 1.0
+
+tracenest:
+  health-monitoring:
+    security:
+      # Explicit local development opt-in for probing localhost and demo hostnames
+      allow-localhost: true
+      allowed-hosts: ${HEALTH_MONITOR_ALLOWED_HOSTS:backend,order-service,payment-service,inventory-service}
+
+logging:
+  level:
+    com.tracenest: DEBUG
+    org.springframework.web: DEBUG

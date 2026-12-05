@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-ssr/
+.vite/
+.git/
+.gitignore
+.env
+.env.*
+!.env.production.example
+README.md

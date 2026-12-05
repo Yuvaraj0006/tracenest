@@ -1,0 +1,78 @@
+# ═══════════════════════════════════════════════════════════
+#  TraceNest – .gitignore
+#  Covers: Java/Maven, Spring Boot, Node.js/React/Vite,
+#           environment files, OS artifacts, IDE configs
+# ═══════════════════════════════════════════════════════════
+
+# ── Java / Maven ────────────────────────────────────────────
+target/
+*.class
+*.jar
+*.war
+*.ear
+*.nar
+*.zip
+*.tar.gz
+*.rar
+hs_err_pid*
+replay_pid*
+
+# Maven wrapper
+.mvn/wrapper/maven-wrapper.jar
+!**/src/main/**/target/
+!**/src/test/**/target/
+
+# ── Spring Boot ─────────────────────────────────────────────
+*.log
+spring.log
+logs/
+
+# ── Node.js / npm ───────────────────────────────────────────
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# ── Vite / React build output ───────────────────────────────
+frontend/dist/
+frontend/dist-ssr/
+frontend/.vite/
+*.local
+
+# ── Environment & Secrets ───────────────────────────────────
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!**/.env*.example
+*.secret
+*.pem
+*.key
+*.p12
+*.jks
+secrets/
+
+# ── IDE / Editor ────────────────────────────────────────────
+.idea/
+*.iml
+.vscode/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+.project
+.classpath
+.settings/
+
+# ── OS Artifacts ────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ── Docker ──────────────────────────────────────────────────
+.docker/
+docker-compose.override.yml
