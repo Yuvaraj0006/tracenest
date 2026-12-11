@@ -1,7 +1,7 @@
 package com.tracenest.health.security;
 
 import com.tracenest.health.model.HealthMonitoringProperties;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
@@ -13,11 +13,11 @@ import java.util.Set;
 
 /**
  * HealthCheckUrlValidator – Validates registered service and health-check URLs
- * against SSRF, cloud metadata access, private network probing, unsafe schemes,
- * and embedded credentials.
+ * against SSRF, cloud metadata access, link-local/multicast/unspecified targets,
+ * unsafe schemes, and embedded credentials while letting explicit allowlist rules
+ * approve internal/private targets safely.
  */
 @Component
-@RequiredArgsConstructor
 public class HealthCheckUrlValidator {
 
     private static final int MAX_URL_LENGTH = 500;
@@ -38,7 +38,23 @@ public class HealthCheckUrlValidator {
             "::1"
     );
 
+    @FunctionalInterface
+    public interface HostAddressResolver {
+        InetAddress[] resolve(String host) throws UnknownHostException;
+    }
+
     private final HealthMonitoringProperties properties;
+    private final HostAddressResolver hostAddressResolver;
+
+    @Autowired
+    public HealthCheckUrlValidator(HealthMonitoringProperties properties) {
+        this(properties, InetAddress::getAllByName);
+    }
+
+    public HealthCheckUrlValidator(HealthMonitoringProperties properties, HostAddressResolver hostAddressResolver) {
+        this.properties = properties;
+        this.hostAddressResolver = hostAddressResolver;
+    }
 
     /**
      * Validates a target health-check or service URL according to security policy.
@@ -85,26 +101,29 @@ public class HealthCheckUrlValidator {
             throw new IllegalArgumentException("Cloud metadata endpoints are blocked for health checks");
         }
 
-        boolean isExplicitLocalhostLiteral = LOCALHOST_LITERALS.contains(host);
         boolean allowLocalhost = properties.getSecurity().isAllowLocalhost();
-        boolean isAllowedConfiguredHost = isInConfiguredAllowlist(host);
+        boolean allowPublicHosts = properties.getSecurity().isAllowPublicHosts();
+        int effectivePort = resolveEffectivePort(uri);
 
-        if (isExplicitLocalhostLiteral) {
+        if (LOCALHOST_LITERALS.contains(host)) {
             if (!allowLocalhost) {
                 throw new IllegalArgumentException(
-                        "Localhost health-check targets require explicit local development configuration (allow-localhost=true)"
+                        "Localhost health-check targets require HEALTH_MONITOR_ALLOW_LOCALHOST=true (allow-localhost=true)"
                 );
             }
             return uri;
         }
 
-        if (!isAllowedConfiguredHost) {
+        boolean isAllowlisted = isInConfiguredAllowlist(host, effectivePort);
+        validateResolvedAddresses(host, isAllowlisted, allowLocalhost, allowPublicHosts);
+
+        if (!isAllowlisted && !allowPublicHosts) {
             throw new IllegalArgumentException(
-                    "Health-check target host '%s' is not permitted by allowlist policy".formatted(host)
+                    "Host '%s' is not allowed by the allowlist policy. Ask an admin to add it to HEALTH_MONITOR_ALLOWED_HOSTS"
+                            .formatted(host)
             );
         }
 
-        validateResolvedAddresses(host, allowLocalhost);
         return uri;
     }
 
@@ -120,18 +139,23 @@ public class HealthCheckUrlValidator {
         return uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getHost() + portPart + path;
     }
 
-    private void validateResolvedAddresses(String host, boolean allowLocalhost) {
+    private void validateResolvedAddresses(
+            String host,
+            boolean isAllowlisted,
+            boolean allowLocalhost,
+            boolean allowPublicHosts
+    ) {
         InetAddress[] addresses;
         try {
-            addresses = InetAddress.getAllByName(host);
+            addresses = hostAddressResolver.resolve(host);
         } catch (UnknownHostException ex) {
-            // Allow allowlisted host to reach probe client, which will cleanly report unreachable DOWN
+            // Unresolvable hostnames still pass DNS check so allowlist/allowPublicHosts decides next
             return;
         }
 
         for (InetAddress address : addresses) {
-            String ip = address.getHostAddress();
-            if (BLOCKED_METADATA_HOSTS.contains(ip.toLowerCase(Locale.ROOT)) || address.isLinkLocalAddress()) {
+            String ip = normalizeHost(address.getHostAddress());
+            if (isBlockedMetadataHost(ip) || address.isLinkLocalAddress()) {
                 throw new IllegalArgumentException("Cloud metadata or link-local addresses are blocked");
             }
             if (address.isAnyLocalAddress() || address.isMulticastAddress()) {
@@ -139,30 +163,125 @@ public class HealthCheckUrlValidator {
             }
             if (address.isLoopbackAddress()) {
                 if (!allowLocalhost) {
-                    throw new IllegalArgumentException("Loopback targets are disabled by configuration");
+                    throw new IllegalArgumentException(
+                            "Localhost/loopback targets require HEALTH_MONITOR_ALLOW_LOCALHOST=true (allow-localhost=true)"
+                    );
                 }
                 continue;
             }
-            if (isPrivateOrReservedAddress(address)) {
-                throw new IllegalArgumentException("Private or reserved network addresses are blocked");
+            if (isPrivateOrReservedAddress(address) && !isAllowlisted) {
+                if (!allowPublicHosts) {
+                    throw new IllegalArgumentException(
+                            "Host '%s' is not allowed by the allowlist policy. Ask an admin to add it to HEALTH_MONITOR_ALLOWED_HOSTS"
+                                    .formatted(host)
+                    );
+                }
+                throw new IllegalArgumentException(
+                        "Host '%s' resolves to a private/internal network and is not allowed. Ask an admin to add it to HEALTH_MONITOR_ALLOWED_HOSTS"
+                                .formatted(host)
+                );
             }
         }
     }
 
-    private boolean isInConfiguredAllowlist(String normalizedHost) {
+    private boolean isInConfiguredAllowlist(String normalizedHost, int effectivePort) {
         if (properties.getSecurity().getAllowedHosts() == null) {
             return false;
         }
-        for (String allowed : properties.getSecurity().getAllowedHosts()) {
-            if (allowed != null && !allowed.isBlank()
-                    && normalizedHost.equals(allowed.trim().toLowerCase(Locale.ROOT))) {
+        for (String rawEntry : properties.getSecurity().getAllowedHosts()) {
+            AllowlistRule rule = parseAllowlistRule(rawEntry);
+            if (rule == null) {
+                continue;
+            }
+            if (rule.port() != null && rule.port() != effectivePort) {
+                continue;
+            }
+            if (matchesHostPattern(normalizedHost, rule.hostPattern())) {
                 return true;
             }
         }
         return false;
     }
 
+    private boolean matchesHostPattern(String normalizedHost, String pattern) {
+        if (pattern.startsWith("*.")) {
+            String suffix = pattern.substring(2);
+            if (suffix.isEmpty() || suffix.contains("*")) {
+                return false;
+            }
+            // Match subdomains only (never the bare domain itself)
+            return normalizedHost.endsWith("." + suffix) && normalizedHost.length() > suffix.length() + 1;
+        }
+        return normalizedHost.equals(pattern);
+    }
+
+    private AllowlistRule parseAllowlistRule(String rawEntry) {
+        if (rawEntry == null || rawEntry.isBlank()) {
+            return null;
+        }
+        String entry = rawEntry.trim().toLowerCase(Locale.ROOT);
+        Integer port = null;
+        String hostPart = entry;
+
+        if (entry.startsWith("[")) {
+            int closingIdx = entry.indexOf(']');
+            if (closingIdx <= 1) {
+                return null;
+            }
+            hostPart = entry.substring(1, closingIdx);
+            String remainder = entry.substring(closingIdx + 1);
+            if (!remainder.isEmpty()) {
+                if (!remainder.startsWith(":")) {
+                    return null;
+                }
+                port = parseOptionalPort(remainder.substring(1));
+                if (port == null) {
+                    return null;
+                }
+            }
+        } else {
+            int firstColon = entry.indexOf(':');
+            int lastColon = entry.lastIndexOf(':');
+            // Single colon indicates host:port; multiple colons indicate an IPv6 literal
+            if (firstColon > 0 && firstColon == lastColon) {
+                port = parseOptionalPort(entry.substring(lastColon + 1));
+                if (port == null) {
+                    return null;
+                }
+                hostPart = entry.substring(0, lastColon);
+            }
+        }
+
+        hostPart = hostPart.trim();
+        if (hostPart.isEmpty()) {
+            return null;
+        }
+        return new AllowlistRule(hostPart, port);
+    }
+
+    private Integer parseOptionalPort(String portText) {
+        if (portText == null || portText.isBlank()) {
+            return null;
+        }
+        try {
+            int parsed = Integer.parseInt(portText.trim());
+            return (parsed >= 1 && parsed <= 65535) ? parsed : null;
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private int resolveEffectivePort(URI uri) {
+        if (uri.getPort() > 0) {
+            return uri.getPort();
+        }
+        return "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
+    }
+
     private boolean isBlockedMetadataHost(String host) {
+        if (host == null) {
+            return false;
+        }
         if (BLOCKED_METADATA_HOSTS.contains(host)) {
             return true;
         }
@@ -203,9 +322,15 @@ public class HealthCheckUrlValidator {
             return null;
         }
         String lower = host.trim().toLowerCase(Locale.ROOT);
+        int zoneIdx = lower.indexOf('%');
+        if (zoneIdx > 0) {
+            lower = lower.substring(0, zoneIdx);
+        }
         if (lower.startsWith("[") && lower.endsWith("]") && lower.length() > 2) {
             return lower.substring(1, lower.length() - 1);
         }
         return lower;
     }
+
+    private record AllowlistRule(String hostPattern, Integer port) {}
 }

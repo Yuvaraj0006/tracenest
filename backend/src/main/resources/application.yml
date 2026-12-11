@@ -142,6 +142,7 @@ tracenest:
       max-concurrency: ${HEALTH_MONITOR_MAX_CONCURRENCY:5}
     security:
       allow-localhost: ${HEALTH_MONITOR_ALLOW_LOCALHOST:false}
+      allow-public-hosts: ${HEALTH_MONITOR_ALLOW_PUBLIC_HOSTS:false}
       allowed-hosts: ${HEALTH_MONITOR_ALLOWED_HOSTS:}
     history:
       retention-days: ${HEALTH_MONITOR_HISTORY_RETENTION_DAYS:7}

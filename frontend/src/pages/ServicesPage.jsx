@@ -33,6 +33,7 @@ export default function ServicesPage() {
     healthCheckUrl: '',
   });
   const [formError, setFormError] = useState(null);
+  const [healthUrlError, setHealthUrlError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
   const [demoBanner, setDemoBanner] = useState(null);
@@ -76,6 +77,7 @@ export default function ServicesPage() {
       healthCheckUrl: '',
     });
     setFormError(null);
+    setHealthUrlError(null);
     setModalOpen(true);
   };
 
@@ -90,30 +92,42 @@ export default function ServicesPage() {
       healthCheckUrl: svc.healthCheckUrl || '',
     });
     setFormError(null);
+    setHealthUrlError(null);
     setModalOpen(true);
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
     setFormError(null);
+    setHealthUrlError(null);
     if (!formState.serviceName.trim()) {
       setFormError('Service name is required.');
       return;
     }
-    for (const [label, val] of [
-      ['Health-Check Endpoint URL', formState.healthCheckUrl],
-      ['Service Base URL', formState.serviceUrl],
+    for (const [key, label, val] of [
+      ['healthCheckUrl', 'Health-Check Endpoint URL', formState.healthCheckUrl],
+      ['serviceUrl', 'Service Base URL', formState.serviceUrl],
     ]) {
       const trimmed = val.trim();
       if (trimmed) {
         try {
           const parsed = new URL(trimmed);
           if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            setFormError(`${label} must use http:// or https://.`);
+            const msg = `${label} must use http:// or https://.`;
+            if (key === 'healthCheckUrl') {
+              setHealthUrlError(msg);
+            } else {
+              setFormError(msg);
+            }
             return;
           }
         } catch {
-          setFormError(`${label} must be a valid URL.`);
+          const msg = `${label} must be a valid URL.`;
+          if (key === 'healthCheckUrl') {
+            setHealthUrlError(msg);
+          } else {
+            setFormError(msg);
+          }
           return;
         }
       }
@@ -128,7 +142,17 @@ export default function ServicesPage() {
       setModalOpen(false);
       await loadServices();
     } catch (err) {
-      setFormError(err.message || 'Failed to save service.');
+      const msg = err.message || 'Failed to save service.';
+      const isHealthUrlPolicyError =
+        Boolean(formState.healthCheckUrl.trim()) &&
+        /not allowed|HEALTH_MONITOR_|health-check|allowlist|metadata|localhost|loopback|credentials|valid hostname|invalid port|HTTP and HTTPS/i.test(
+          msg,
+        );
+      if (isHealthUrlPolicyError) {
+        setHealthUrlError(msg);
+      } else {
+        setFormError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -420,10 +444,31 @@ export default function ServicesPage() {
                     id="svc-health-url"
                     type="url"
                     className="input"
-                    placeholder="e.g. http://localhost:8080/api/v1/health"
+                    aria-invalid={Boolean(healthUrlError)}
+                    aria-describedby={healthUrlError ? 'svc-health-url-error' : undefined}
+                    placeholder="e.g. http://order-service:8081/actuator/health"
                     value={formState.healthCheckUrl}
-                    onChange={(e) => setFormState((prev) => ({ ...prev, healthCheckUrl: e.target.value }))}
+                    onChange={(e) => {
+                      setHealthUrlError(null);
+                      setFormState((prev) => ({ ...prev, healthCheckUrl: e.target.value }));
+                    }}
                   />
+                  {healthUrlError ? (
+                    <div
+                      id="svc-health-url-error"
+                      role="alert"
+                      data-testid="health-url-field-error"
+                      style={{
+                        color: '#fca5a5',
+                        backgroundColor: 'var(--status-danger-soft)',
+                        padding: '8px 10px',
+                        borderRadius: 'var(--radius-sm)',
+                        fontSize: 12,
+                      }}
+                    >
+                      {healthUrlError}
+                    </div>
+                  ) : null}
                 </div>
 
                 <div className="form-field">

@@ -44,7 +44,9 @@ public class HealthMonitoringProperties {
     public static class Security {
         /** Explicit opt-in required for localhost/loopback targets (disabled by default outside local dev). */
         private boolean allowLocalhost = false;
-        /** Explicit allowlist of permitted non-localhost service hostnames. */
+        /** Optional mode for trusted/internal deployments allowing non-private public HTTP/HTTPS hosts without allowlisting. */
+        private boolean allowPublicHosts = false;
+        /** Explicit allowlist of permitted service hostnames, IPs, wildcard suffixes (*.example.com), or host:port entries. */
         private List<String> allowedHosts = new ArrayList<>();
     }
 

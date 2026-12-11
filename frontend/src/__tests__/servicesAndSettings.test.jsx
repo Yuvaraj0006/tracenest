@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { http, HttpResponse } from 'msw';
 import ServicesPage from '../pages/ServicesPage';
 import SettingsPage from '../pages/SettingsPage';
 import { createDefaultHandlers, createMockState } from '../test/mswHandlers';
@@ -77,5 +78,42 @@ describe('ServicesPage & SettingsPage Interactions', () => {
     expect(screen.getByText(/must use http:\/\//i)).toBeInTheDocument();
     expect(screen.queryByText(/preferences saved/i)).not.toBeInTheDocument();
     expect(localStorage.getItem('tracenest_preferences')).toBeNull();
+  });
+
+  it('displays backend allowlist error directly next to Health-Check Endpoint URL field', async () => {
+    const state = createMockState();
+    server.use(...createDefaultHandlers(state));
+    server.use(
+      http.post('*/api/v1/services', () =>
+        HttpResponse.json(
+          {
+            status: 400,
+            message:
+              "Host 'custom-service.internal' is not allowed by the allowlist policy. Ask an admin to add it to HEALTH_MONITOR_ALLOWED_HOSTS",
+          },
+          { status: 400 },
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+
+    render(
+      <MemoryRouter>
+        <ServicesPage />
+      </MemoryRouter>,
+    );
+
+    expect(await screen.findByText('order-service')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^register service$/i }));
+    await user.type(screen.getByLabelText(/service name/i), 'custom-service');
+    const healthInput = screen.getByLabelText(/health-check endpoint url/i);
+    await user.type(healthInput, 'http://custom-service.internal:8080/health');
+    await user.click(screen.getByRole('button', { name: /create service/i }));
+
+    const fieldError = await screen.findByTestId('health-url-field-error');
+    expect(fieldError).toHaveTextContent(/Host 'custom-service\.internal' is not allowed/i);
+    expect(fieldError).toHaveTextContent(/HEALTH_MONITOR_ALLOWED_HOSTS/i);
+    expect(healthInput).toHaveAttribute('aria-invalid', 'true');
+    expect(healthInput).toHaveAttribute('aria-describedby', 'svc-health-url-error');
   });
 });
